@@ -46,3 +46,10 @@ mynotices()->register_notice( 'my_notice', 'warning', 'This is the message', arr
 | type      | string | success, warning, error, info                              |                                    | Determine the type of notice                     |
 | message   | string |                                                            |                                    | The message you wish to display within WordPress |
 | args      | array  | scope (global, user), dismissible (true/false), cap, class | scope = global, dismissible = true | Additional settings available for the notice     |
+
+## Dismissing notices
+
+- Register a dismissible notice on `admin_init` (or earlier), so it is also registered on the admin-ajax request that dismisses it. A notice the dismiss request can't find is treated as global.
+- A global notice is dismissed for every user, so only users with `manage_options` (and the notice's `cap`) can dismiss it.
+- A notice with `'scope' => 'user'` can be dismissed by any user who sees it, for themselves only.
+- Users who can't dismiss a notice don't get the dismiss button.
