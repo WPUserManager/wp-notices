@@ -212,7 +212,12 @@ final class WP_Notice {
 			wp_die( '0' );
 		}
 
-		$id = self::$instance->get_id( substr( $posted_id, strlen( 'tdp-' ) ) );
+		$id     = self::$instance->get_id( substr( $posted_id, strlen( 'tdp-' ) ) );
+		$notice = self::$instance->get_notice( $id );
+		if ( is_array( $notice ) && empty( $notice['dismissible'] ) ) {
+			wp_die( '0' );
+		}
+
 		if ( ! current_user_can( self::$instance->get_dismiss_cap( $id ) ) ) {
 			wp_die( '0' );
 		}
@@ -222,8 +227,10 @@ final class WP_Notice {
 	}
 
 	/**
-	 * Capability needed to dismiss a notice: the notice's own, or manage_options when
-	 * the notice isn't registered on this request.
+	 * Capability needed to dismiss a notice. A registered notice needs its own cap, or
+	 * only 'read' if it has none, since it is then shown to every user. A notice that
+	 * isn't registered on the admin-ajax request needs manage_options, so register a
+	 * notice on admin_init, which runs there too, if users without that cap dismiss it.
 	 *
 	 * @param string $id the id of the notice.
 	 * @return string
@@ -231,7 +238,11 @@ final class WP_Notice {
 	public function get_dismiss_cap( $id ) {
 		$notice = self::$instance->get_notice( $id );
 
-		return ( is_array( $notice ) && ! empty( $notice['cap'] ) ) ? $notice['cap'] : 'manage_options';
+		if ( ! is_array( $notice ) ) {
+			return 'manage_options';
+		}
+
+		return ! empty( $notice['cap'] ) ? $notice['cap'] : 'read';
 	}
 
 	/**
