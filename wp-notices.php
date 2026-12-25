@@ -342,7 +342,13 @@ final class WP_Notice {
 	 */
 	public function restore_notice( $id ) {
 		$id = self::$instance->get_id( $id );
-		return 'user' === self::$instance->get_scope( $id ) ? self::$instance->restore_user( $id ) : self::$instance->restore_global( $id );
+
+		// A user without manage_options dismisses even a global notice for themselves
+		// only, so clear the current user's dismissal as well as the global one.
+		$restored_user   = self::$instance->restore_user( $id );
+		$restored_global = 'user' === self::$instance->get_scope( $id ) ? false : self::$instance->restore_global( $id );
+
+		return $restored_user || $restored_global;
 	}
 
 	/**
