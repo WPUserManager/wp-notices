@@ -76,7 +76,26 @@ final class WP_Notice {
 	private function init() {
 		add_action( 'admin_notices', array( self::$instance, 'display' ) );
 		add_action( 'admin_print_scripts', array( self::$instance, 'load_script' ) );
-		add_action( 'wp_ajax_tdp_dismiss_notice', array( self::$instance, 'dismiss_notice_ajax' ) );
+		add_action( 'wp_ajax_' . self::$instance->get_action(), array( self::$instance, 'dismiss_notice_ajax' ) );
+	}
+
+	/**
+	 * Prefix for this copy's script handle and AJAX action, from its namespace, so a
+	 * copy bundled by another plugin (prefixed by php-scoper or not) can't take them over.
+	 *
+	 * @return string 'tdp' unprefixed, 'wpum_tdp' for WPUM\TDP.
+	 */
+	private function get_prefix() {
+		return strtolower( str_replace( '\\', '_', __NAMESPACE__ ) );
+	}
+
+	/**
+	 * AJAX action, also the nonce action, that dismisses a notice.
+	 *
+	 * @return string
+	 */
+	public function get_action() {
+		return self::$instance->get_prefix() . '_dismiss_notice';
 	}
 
 	/**
@@ -85,9 +104,9 @@ final class WP_Notice {
 	 * @return void
 	 */
 	public function load_script() {
-		wp_register_script( 'tdp', trailingslashit( plugin_dir_url( __FILE__ ) ) . 'assets/js/main.js', array( 'jquery' ), self::$instance->version, true );
-		wp_localize_script( 'tdp', 'tdpNotices', array( 'nonce' => wp_create_nonce( 'tdp_dismiss_notice' ) ) );
-		wp_enqueue_script( 'tdp' );
+		$handle = str_replace( '_', '-', self::$instance->get_prefix() ) . '-notices';
+		wp_register_script( $handle, trailingslashit( plugin_dir_url( __FILE__ ) ) . 'assets/js/main.js', array( 'jquery' ), self::$instance->version, true );
+		wp_enqueue_script( $handle );
 	}
 
 	/**
@@ -100,6 +119,9 @@ final class WP_Notice {
 		if ( is_null( self::$instance->notices ) || empty( self::$instance->notices ) ) {
 			return;
 		}
+
+		$action = self::$instance->get_action();
+		$nonce  = wp_create_nonce( $action );
 
 		foreach ( self::$instance->notices as $id => $notice ) {
 
@@ -121,7 +143,14 @@ final class WP_Notice {
 				$notice['class'],
 			);
 
-			printf( '<div id="%3$s" class="%1$s"><p>%2$s</p></div>', trim( implode( ' ', $class ) ), $notice['content'], "tdp-$id" );
+			printf(
+				'<div id="%3$s" class="%1$s" data-tdp-action="%4$s" data-tdp-nonce="%5$s"><p>%2$s</p></div>',
+				trim( implode( ' ', $class ) ),
+				$notice['content'],
+				"tdp-$id",
+				esc_attr( $action ),
+				esc_attr( $nonce )
+			);
 
 		}
 
@@ -203,7 +232,7 @@ final class WP_Notice {
 	 * @return void
 	 */
 	public function dismiss_notice_ajax() {
-		if ( false === check_ajax_referer( 'tdp_dismiss_notice', 'nonce', false ) ) {
+		if ( false === check_ajax_referer( self::$instance->get_action(), 'nonce', false ) ) {
 			wp_die( '0' );
 		}
 
@@ -222,15 +251,18 @@ final class WP_Notice {
 			wp_die( '0' );
 		}
 
-		wp_die( self::$instance->dismiss_notice( $id ) ? '1' : '0' );
+		// Only a user who can manage options dismisses a notice for everyone. Anyone
+		// else who may see it dismisses it for themselves.
+		$scope = current_user_can( 'manage_options' ) ? null : 'user';
+
+		wp_die( self::$instance->dismiss_notice( $id, $scope ) ? '1' : '0' );
 
 	}
 
 	/**
-	 * Capability needed to dismiss a notice. A registered notice needs its own cap, or
-	 * only 'read' if it has none, since it is then shown to every user. A notice that
-	 * isn't registered on the admin-ajax request needs manage_options, so register a
-	 * notice on admin_init, which runs there too, if users without that cap dismiss it.
+	 * Capability needed to dismiss a notice: the notice's own, or 'read' if it has none
+	 * or isn't registered on the admin-ajax request. Users without manage_options only
+	 * dismiss for themselves (see dismiss_notice_ajax()).
 	 *
 	 * @param string $id the id of the notice.
 	 * @return string
@@ -238,11 +270,7 @@ final class WP_Notice {
 	public function get_dismiss_cap( $id ) {
 		$notice = self::$instance->get_notice( $id );
 
-		if ( ! is_array( $notice ) ) {
-			return 'manage_options';
-		}
-
-		return ! empty( $notice['cap'] ) ? $notice['cap'] : 'read';
+		return ( is_array( $notice ) && ! empty( $notice['cap'] ) ) ? $notice['cap'] : 'read';
 	}
 
 	/**
@@ -261,15 +289,19 @@ final class WP_Notice {
 	/**
 	 * Dismiss notice into the database.
 	 *
-	 * @param string $id
-	 * @return void
+	 * @param string      $id    the id of the notice.
+	 * @param string|null $scope 'user' or 'global', or null for the notice's own scope.
+	 * @return bool
 	 */
-	public function dismiss_notice( $id ) {
+	public function dismiss_notice( $id, $scope = null ) {
 		$id = self::$instance->get_id( $id );
 		if ( self::$instance->is_dismissed( $id ) ) {
 			return false;
 		}
-		return 'user' === self::$instance->get_scope( $id ) ? self::$instance->dismiss_user( $id ) : self::$instance->dismiss_global( $id );
+		if ( null === $scope ) {
+			$scope = self::$instance->get_scope( $id );
+		}
+		return 'user' === $scope ? self::$instance->dismiss_user( $id ) : self::$instance->dismiss_global( $id );
 	}
 
 	/**
