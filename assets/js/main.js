@@ -7,7 +7,7 @@ jQuery(document).ready(function ($) {
 		}
 		$.post(ajaxurl, {
 			action: 'tdp_dismiss_notice',
-			url: ajaxurl,
+			nonce: 'undefined' !== typeof tdpNotices ? tdpNotices.nonce : '',
 			id: $this.parent().attr('id')
 		});
 

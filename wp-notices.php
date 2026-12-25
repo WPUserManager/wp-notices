@@ -43,7 +43,7 @@ final class WP_Notice {
 	 *
 	 * @var string
 	 */
-	public $version = '1.0.3';
+	public $version = '1.0.4';
 
 	/**
 	 * List of registered notices.
@@ -86,6 +86,7 @@ final class WP_Notice {
 	 */
 	public function load_script() {
 		wp_register_script( 'tdp', trailingslashit( plugin_dir_url( __FILE__ ) ) . 'assets/js/main.js', array( 'jquery' ), self::$instance->version, true );
+		wp_localize_script( 'tdp', 'tdpNotices', array( 'nonce' => wp_create_nonce( 'tdp_dismiss_notice' ) ) );
 		wp_enqueue_script( 'tdp' );
 	}
 
@@ -202,19 +203,52 @@ final class WP_Notice {
 	 * @return void
 	 */
 	public function dismiss_notice_ajax() {
-		if ( ! isset( $_POST['id'] ) ) {
-			echo 0;
-			exit;
-		}
-		if ( empty( $_POST['id'] ) || false === strpos( $_POST['id'], 'tdp-' ) ) {
+		if ( false === check_ajax_referer( 'tdp_dismiss_notice', 'nonce', false ) ) {
 			echo 0;
 			exit;
 		}
 
-		$id = self::$instance->get_id( str_replace( 'tdp-', '', $_POST['id'] ) );
-		echo self::$instance->dismiss_notice( $id );
+		$posted_id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+		if ( empty( $posted_id ) || 0 !== strpos( $posted_id, 'tdp-' ) ) {
+			echo 0;
+			exit;
+		}
+
+		$id = self::$instance->get_id( substr( $posted_id, strlen( 'tdp-' ) ) );
+		if ( ! current_user_can( self::$instance->get_dismiss_cap( $id ) ) ) {
+			echo 0;
+			exit;
+		}
+
+		echo self::$instance->dismiss_notice( $id ) ? 1 : 0;
 		exit;
 
+	}
+
+	/**
+	 * Capability needed to dismiss a notice: the notice's own, or manage_options when
+	 * the notice isn't registered on this request.
+	 *
+	 * @param string $id the id of the notice.
+	 * @return string
+	 */
+	public function get_dismiss_cap( $id ) {
+		$notice = self::$instance->get_notice( $id );
+
+		return ( is_array( $notice ) && ! empty( $notice['cap'] ) ) ? $notice['cap'] : 'manage_options';
+	}
+
+	/**
+	 * Scope of a notice: 'user' or 'global'. A notice that isn't registered on this
+	 * request counts as global.
+	 *
+	 * @param string $id the id of the notice.
+	 * @return string
+	 */
+	private function get_scope( $id ) {
+		$notice = self::$instance->get_notice( $id );
+
+		return ( is_array( $notice ) && isset( $notice['scope'] ) && 'user' === $notice['scope'] ) ? 'user' : 'global';
 	}
 
 	/**
@@ -224,11 +258,11 @@ final class WP_Notice {
 	 * @return void
 	 */
 	public function dismiss_notice( $id ) {
-		$notice = self::$instance->get_notice( self::$instance->get_id( $id ) );
+		$id = self::$instance->get_id( $id );
 		if ( self::$instance->is_dismissed( $id ) ) {
 			return false;
 		}
-		return 'user' === $notice['scope'] ? self::$instance->dismiss_user( $id ) : self::$instance->dismiss_global( $id );
+		return 'user' === self::$instance->get_scope( $id ) ? self::$instance->dismiss_user( $id ) : self::$instance->dismiss_global( $id );
 	}
 
 	/**
@@ -268,9 +302,8 @@ final class WP_Notice {
 	 * @return void
 	 */
 	public function restore_notice( $id ) {
-		$id     = self::$instance->get_id( $id );
-		$notice = self::$instance->get_notice( $id );
-		return 'user' === $notice['scope'] ? self::$instance->restore_user( $id ) : self::$instance->restore_global( $id );
+		$id = self::$instance->get_id( $id );
+		return 'user' === self::$instance->get_scope( $id ) ? self::$instance->restore_user( $id ) : self::$instance->restore_global( $id );
 	}
 
 	/**
