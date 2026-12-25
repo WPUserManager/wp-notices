@@ -43,7 +43,7 @@ final class WP_Notice {
 	 *
 	 * @var string
 	 */
-	public $version = '1.0.3';
+	public $version = '1.0.4';
 
 	/**
 	 * List of registered notices.
@@ -76,7 +76,26 @@ final class WP_Notice {
 	private function init() {
 		add_action( 'admin_notices', array( self::$instance, 'display' ) );
 		add_action( 'admin_print_scripts', array( self::$instance, 'load_script' ) );
-		add_action( 'wp_ajax_tdp_dismiss_notice', array( self::$instance, 'dismiss_notice_ajax' ) );
+		add_action( 'wp_ajax_' . self::$instance->get_action(), array( self::$instance, 'dismiss_notice_ajax' ) );
+	}
+
+	/**
+	 * Prefix for this copy's script handle and AJAX action, from its namespace, so a
+	 * copy bundled by another plugin (prefixed by php-scoper or not) can't take them over.
+	 *
+	 * @return string 'tdp' unprefixed, 'wpum_tdp' for WPUM\TDP.
+	 */
+	private function get_prefix() {
+		return strtolower( str_replace( '\\', '_', __NAMESPACE__ ) );
+	}
+
+	/**
+	 * AJAX action, also the nonce action, that dismisses a notice.
+	 *
+	 * @return string
+	 */
+	public function get_action() {
+		return self::$instance->get_prefix() . '_dismiss_notice';
 	}
 
 	/**
@@ -85,8 +104,9 @@ final class WP_Notice {
 	 * @return void
 	 */
 	public function load_script() {
-		wp_register_script( 'tdp', trailingslashit( plugin_dir_url( __FILE__ ) ) . 'assets/js/main.js', array( 'jquery' ), self::$instance->version, true );
-		wp_enqueue_script( 'tdp' );
+		$handle = str_replace( '_', '-', self::$instance->get_prefix() ) . '-notices';
+		wp_register_script( $handle, trailingslashit( plugin_dir_url( __FILE__ ) ) . 'assets/js/main.js', array( 'jquery' ), self::$instance->version, true );
+		wp_enqueue_script( $handle );
 	}
 
 	/**
@@ -99,6 +119,9 @@ final class WP_Notice {
 		if ( is_null( self::$instance->notices ) || empty( self::$instance->notices ) ) {
 			return;
 		}
+
+		$action = self::$instance->get_action();
+		$nonce  = wp_create_nonce( $action );
 
 		foreach ( self::$instance->notices as $id => $notice ) {
 
@@ -116,11 +139,18 @@ final class WP_Notice {
 			$class = array(
 				'notice',
 				'notice-' . $notice['type'],
-				$notice['dismissible'] ? 'is-dismissible' : false,
+				self::$instance->can_dismiss( $id ) ? 'is-dismissible' : false,
 				$notice['class'],
 			);
 
-			printf( '<div id="%3$s" class="%1$s"><p>%2$s</p></div>', trim( implode( ' ', $class ) ), $notice['content'], "tdp-$id" );
+			printf(
+				'<div id="%3$s" class="%1$s" data-tdp-action="%4$s" data-tdp-nonce="%5$s"><p>%2$s</p></div>',
+				trim( implode( ' ', $class ) ),
+				$notice['content'],
+				"tdp-$id",
+				esc_attr( $action ),
+				esc_attr( $nonce )
+			);
 
 		}
 
@@ -202,33 +232,77 @@ final class WP_Notice {
 	 * @return void
 	 */
 	public function dismiss_notice_ajax() {
-		if ( ! isset( $_POST['id'] ) ) {
-			echo 0;
-			exit;
-		}
-		if ( empty( $_POST['id'] ) || false === strpos( $_POST['id'], 'tdp-' ) ) {
-			echo 0;
-			exit;
+		if ( false === check_ajax_referer( self::$instance->get_action(), 'nonce', false ) ) {
+			wp_die( '0' );
 		}
 
-		$id = self::$instance->get_id( str_replace( 'tdp-', '', $_POST['id'] ) );
-		echo self::$instance->dismiss_notice( $id );
-		exit;
+		$posted_id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
+		if ( empty( $posted_id ) || 0 !== strpos( $posted_id, 'tdp-' ) ) {
+			wp_die( '0' );
+		}
 
+		$id = self::$instance->get_id( substr( $posted_id, strlen( 'tdp-' ) ) );
+		if ( ! self::$instance->can_dismiss( $id ) ) {
+			wp_die( '0' );
+		}
+
+		wp_die( self::$instance->dismiss_notice( $id ) ? '1' : '0' );
+
+	}
+
+	/**
+	 * Can the current user dismiss this notice? Not if it's registered as not
+	 * dismissible. A user-scoped notice is dismissed by anyone who may see it, for
+	 * themselves. A global one, or one that isn't registered on this request (as on
+	 * admin-ajax, if it's registered only on some screens), is dismissed for everyone,
+	 * so it needs manage_options as well.
+	 *
+	 * @param string $id the id of the notice.
+	 * @return bool
+	 */
+	public function can_dismiss( $id ) {
+		$notice = self::$instance->get_notice( $id );
+
+		if ( ! is_array( $notice ) ) {
+			return current_user_can( 'manage_options' );
+		}
+
+		if ( empty( $notice['dismissible'] ) ) {
+			return false;
+		}
+
+		if ( ! empty( $notice['cap'] ) && ! current_user_can( $notice['cap'] ) ) {
+			return false;
+		}
+
+		return 'user' === self::$instance->get_scope( $id ) ? is_user_logged_in() : current_user_can( 'manage_options' );
+	}
+
+	/**
+	 * Scope of a notice: 'user' or 'global'. A notice that isn't registered on this
+	 * request counts as global.
+	 *
+	 * @param string $id the id of the notice.
+	 * @return string
+	 */
+	private function get_scope( $id ) {
+		$notice = self::$instance->get_notice( $id );
+
+		return ( is_array( $notice ) && isset( $notice['scope'] ) && 'user' === $notice['scope'] ) ? 'user' : 'global';
 	}
 
 	/**
 	 * Dismiss notice into the database.
 	 *
-	 * @param string $id
-	 * @return void
+	 * @param string $id the id of the notice.
+	 * @return bool
 	 */
 	public function dismiss_notice( $id ) {
-		$notice = self::$instance->get_notice( self::$instance->get_id( $id ) );
+		$id = self::$instance->get_id( $id );
 		if ( self::$instance->is_dismissed( $id ) ) {
 			return false;
 		}
-		return 'user' === $notice['scope'] ? self::$instance->dismiss_user( $id ) : self::$instance->dismiss_global( $id );
+		return 'user' === self::$instance->get_scope( $id ) ? self::$instance->dismiss_user( $id ) : self::$instance->dismiss_global( $id );
 	}
 
 	/**
@@ -268,20 +342,24 @@ final class WP_Notice {
 	 * @return void
 	 */
 	public function restore_notice( $id ) {
-		$id     = self::$instance->get_id( $id );
-		$notice = self::$instance->get_notice( $id );
-		return 'user' === $notice['scope'] ? self::$instance->restore_user( $id ) : self::$instance->restore_global( $id );
+		$id = self::$instance->get_id( $id );
+
+		return 'user' === self::$instance->get_scope( $id ) ? self::$instance->restore_user( $id ) : self::$instance->restore_global( $id );
 	}
 
 	/**
 	 * Restore a notice for the current user.
 	 *
 	 * @param string $id the id of the notice.
-	 * @return void
+	 * @return bool
 	 */
 	private function restore_user( $id ) {
+		$user_id = get_current_user_id();
+		if ( ! $user_id ) {
+			return false;
+		}
+
 		$id        = self::$instance->get_id( $id );
-		$notice    = self::$instance->get_notice( $id );
 		$dismissed = self::$instance->dismissed_user();
 
 		if ( ! in_array( $id, $dismissed ) ) {
@@ -292,7 +370,7 @@ final class WP_Notice {
 		$key  = $flip[ $id ];
 		unset( $dismissed[ $key ] );
 
-		return update_user_meta( get_current_user_id(), 'tdp_dismissed_notices', $dismissed );
+		return (bool) update_user_meta( $user_id, 'tdp_dismissed_notices', array_values( $dismissed ) );
 	}
 
 	/**
@@ -332,14 +410,17 @@ final class WP_Notice {
 	/**
 	 * Get a list of dismissed notices for the current user.
 	 *
-	 * @return void
+	 * @return array Empty when no user is logged in.
 	 */
 	private function dismissed_user() {
-		$dismissed = get_user_meta( get_current_user_id(), 'tdp_dismissed_notices', true );
-		if ( '' === $dismissed ) {
-			$dismissed = array();
+		$user_id = get_current_user_id();
+		if ( ! $user_id ) {
+			return array();
 		}
-		return $dismissed;
+
+		$dismissed = get_user_meta( $user_id, 'tdp_dismissed_notices', true );
+
+		return is_array( $dismissed ) ? $dismissed : array();
 	}
 
 	/**
@@ -348,7 +429,9 @@ final class WP_Notice {
 	 * @return array
 	 */
 	private function dismissed_global() {
-		return get_option( 'tdp_dismissed_notices', array() );
+		$dismissed = get_option( 'tdp_dismissed_notices', array() );
+
+		return is_array( $dismissed ) ? $dismissed : array();
 	}
 
 	/**

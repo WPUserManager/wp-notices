@@ -1,14 +1,15 @@
 jQuery(document).ready(function ($) {
 	$('.notice.is-dismissible').on('click', '.notice-dismiss', function (event) {
 		event.preventDefault();
-		var $this = $(this);
-		if ('undefined' == $this.parent().attr('id')) {
+		var $notice = $(this).parent();
+		var action = $notice.attr('data-tdp-action');
+		if (!action || !$notice.attr('id')) {
 			return;
 		}
 		$.post(ajaxurl, {
-			action: 'tdp_dismiss_notice',
-			url: ajaxurl,
-			id: $this.parent().attr('id')
+			action: action,
+			nonce: $notice.attr('data-tdp-nonce'),
+			id: $notice.attr('id')
 		});
 
 	});
