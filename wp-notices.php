@@ -343,24 +343,42 @@ final class WP_Notice {
 	public function restore_notice( $id ) {
 		$id = self::$instance->get_id( $id );
 
-		// A user without manage_options dismisses even a global notice for themselves
-		// only, so clear the current user's dismissal as well as the global one.
-		$restored_user   = self::$instance->restore_user( $id );
-		$restored_global = 'user' === self::$instance->get_scope( $id ) ? false : self::$instance->restore_global( $id );
+		if ( 'user' === self::$instance->get_scope( $id ) ) {
+			return self::$instance->restore_user( $id );
+		}
 
-		return $restored_user || $restored_global;
+		$restored = self::$instance->restore_global( $id );
+
+		// Users without manage_options dismiss a global notice for themselves only, so
+		// bring it back for each of them too.
+		$user_ids = get_users(
+			array(
+				'meta_key' => 'tdp_dismissed_notices',
+				'fields'   => 'ID',
+			)
+		);
+		foreach ( $user_ids as $user_id ) {
+			$restored = self::$instance->restore_user( $id, (int) $user_id ) || $restored;
+		}
+
+		return $restored;
 	}
 
 	/**
 	 * Restore a notice for the current user.
 	 *
-	 * @param string $id the id of the notice.
-	 * @return void
+	 * @param string $id      the id of the notice.
+	 * @param int    $user_id the user, or 0 for the current user.
+	 * @return bool
 	 */
-	private function restore_user( $id ) {
+	private function restore_user( $id, $user_id = 0 ) {
+		$user_id = $user_id ? $user_id : get_current_user_id();
+		if ( ! $user_id ) {
+			return false;
+		}
+
 		$id        = self::$instance->get_id( $id );
-		$notice    = self::$instance->get_notice( $id );
-		$dismissed = self::$instance->dismissed_user();
+		$dismissed = self::$instance->dismissed_user( $user_id );
 
 		if ( ! in_array( $id, $dismissed ) ) {
 			return false;
@@ -370,7 +388,7 @@ final class WP_Notice {
 		$key  = $flip[ $id ];
 		unset( $dismissed[ $key ] );
 
-		return update_user_meta( get_current_user_id(), 'tdp_dismissed_notices', $dismissed );
+		return (bool) update_user_meta( $user_id, 'tdp_dismissed_notices', array_values( $dismissed ) );
 	}
 
 	/**
@@ -408,16 +426,20 @@ final class WP_Notice {
 	}
 
 	/**
-	 * Get a list of dismissed notices for the current user.
+	 * Get a list of dismissed notices for a user.
 	 *
-	 * @return void
+	 * @param int $user_id the user, or 0 for the current user.
+	 * @return array Empty when there is no user.
 	 */
-	private function dismissed_user() {
-		$dismissed = get_user_meta( get_current_user_id(), 'tdp_dismissed_notices', true );
-		if ( '' === $dismissed ) {
-			$dismissed = array();
+	private function dismissed_user( $user_id = 0 ) {
+		$user_id = $user_id ? $user_id : get_current_user_id();
+		if ( ! $user_id ) {
+			return array();
 		}
-		return $dismissed;
+
+		$dismissed = get_user_meta( $user_id, 'tdp_dismissed_notices', true );
+
+		return is_array( $dismissed ) ? $dismissed : array();
 	}
 
 	/**
@@ -426,7 +448,9 @@ final class WP_Notice {
 	 * @return array
 	 */
 	private function dismissed_global() {
-		return get_option( 'tdp_dismissed_notices', array() );
+		$dismissed = get_option( 'tdp_dismissed_notices', array() );
+
+		return is_array( $dismissed ) ? $dismissed : array();
 	}
 
 	/**
