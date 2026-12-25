@@ -139,7 +139,7 @@ final class WP_Notice {
 			$class = array(
 				'notice',
 				'notice-' . $notice['type'],
-				$notice['dismissible'] ? 'is-dismissible' : false,
+				self::$instance->can_dismiss( $id ) ? 'is-dismissible' : false,
 				$notice['class'],
 			);
 
@@ -241,36 +241,41 @@ final class WP_Notice {
 			wp_die( '0' );
 		}
 
-		$id     = self::$instance->get_id( substr( $posted_id, strlen( 'tdp-' ) ) );
-		$notice = self::$instance->get_notice( $id );
-		if ( is_array( $notice ) && empty( $notice['dismissible'] ) ) {
+		$id = self::$instance->get_id( substr( $posted_id, strlen( 'tdp-' ) ) );
+		if ( ! self::$instance->can_dismiss( $id ) ) {
 			wp_die( '0' );
 		}
 
-		if ( ! current_user_can( self::$instance->get_dismiss_cap( $id ) ) ) {
-			wp_die( '0' );
-		}
-
-		// Only a user who can manage options dismisses a notice for everyone. Anyone
-		// else who may see it dismisses it for themselves.
-		$scope = current_user_can( 'manage_options' ) ? null : 'user';
-
-		wp_die( self::$instance->dismiss_notice( $id, $scope ) ? '1' : '0' );
+		wp_die( self::$instance->dismiss_notice( $id ) ? '1' : '0' );
 
 	}
 
 	/**
-	 * Capability needed to dismiss a notice: the notice's own, or 'read' if it has none
-	 * or isn't registered on the admin-ajax request. Users without manage_options only
-	 * dismiss for themselves (see dismiss_notice_ajax()).
+	 * Can the current user dismiss this notice? Not if it's registered as not
+	 * dismissible. A user-scoped notice is dismissed by anyone who may see it, for
+	 * themselves. A global one, or one that isn't registered on this request (as on
+	 * admin-ajax, if it's registered only on some screens), is dismissed for everyone,
+	 * so it needs manage_options as well.
 	 *
 	 * @param string $id the id of the notice.
-	 * @return string
+	 * @return bool
 	 */
-	public function get_dismiss_cap( $id ) {
+	public function can_dismiss( $id ) {
 		$notice = self::$instance->get_notice( $id );
 
-		return ( is_array( $notice ) && ! empty( $notice['cap'] ) ) ? $notice['cap'] : 'read';
+		if ( ! is_array( $notice ) ) {
+			return current_user_can( 'manage_options' );
+		}
+
+		if ( empty( $notice['dismissible'] ) ) {
+			return false;
+		}
+
+		if ( ! empty( $notice['cap'] ) && ! current_user_can( $notice['cap'] ) ) {
+			return false;
+		}
+
+		return 'user' === self::$instance->get_scope( $id ) ? is_user_logged_in() : current_user_can( 'manage_options' );
 	}
 
 	/**
@@ -289,19 +294,15 @@ final class WP_Notice {
 	/**
 	 * Dismiss notice into the database.
 	 *
-	 * @param string      $id    the id of the notice.
-	 * @param string|null $scope 'user' or 'global', or null for the notice's own scope.
+	 * @param string $id the id of the notice.
 	 * @return bool
 	 */
-	public function dismiss_notice( $id, $scope = null ) {
+	public function dismiss_notice( $id ) {
 		$id = self::$instance->get_id( $id );
 		if ( self::$instance->is_dismissed( $id ) ) {
 			return false;
 		}
-		if ( null === $scope ) {
-			$scope = self::$instance->get_scope( $id );
-		}
-		return 'user' === $scope ? self::$instance->dismiss_user( $id ) : self::$instance->dismiss_global( $id );
+		return 'user' === self::$instance->get_scope( $id ) ? self::$instance->dismiss_user( $id ) : self::$instance->dismiss_global( $id );
 	}
 
 	/**
@@ -343,42 +344,23 @@ final class WP_Notice {
 	public function restore_notice( $id ) {
 		$id = self::$instance->get_id( $id );
 
-		if ( 'user' === self::$instance->get_scope( $id ) ) {
-			return self::$instance->restore_user( $id );
-		}
-
-		$restored = self::$instance->restore_global( $id );
-
-		// Users without manage_options dismiss a global notice for themselves only, so
-		// bring it back for each of them too.
-		$user_ids = get_users(
-			array(
-				'meta_key' => 'tdp_dismissed_notices',
-				'fields'   => 'ID',
-			)
-		);
-		foreach ( $user_ids as $user_id ) {
-			$restored = self::$instance->restore_user( $id, (int) $user_id ) || $restored;
-		}
-
-		return $restored;
+		return 'user' === self::$instance->get_scope( $id ) ? self::$instance->restore_user( $id ) : self::$instance->restore_global( $id );
 	}
 
 	/**
 	 * Restore a notice for the current user.
 	 *
-	 * @param string $id      the id of the notice.
-	 * @param int    $user_id the user, or 0 for the current user.
+	 * @param string $id the id of the notice.
 	 * @return bool
 	 */
-	private function restore_user( $id, $user_id = 0 ) {
-		$user_id = $user_id ? $user_id : get_current_user_id();
+	private function restore_user( $id ) {
+		$user_id = get_current_user_id();
 		if ( ! $user_id ) {
 			return false;
 		}
 
 		$id        = self::$instance->get_id( $id );
-		$dismissed = self::$instance->dismissed_user( $user_id );
+		$dismissed = self::$instance->dismissed_user();
 
 		if ( ! in_array( $id, $dismissed ) ) {
 			return false;
@@ -426,13 +408,12 @@ final class WP_Notice {
 	}
 
 	/**
-	 * Get a list of dismissed notices for a user.
+	 * Get a list of dismissed notices for the current user.
 	 *
-	 * @param int $user_id the user, or 0 for the current user.
-	 * @return array Empty when there is no user.
+	 * @return array Empty when no user is logged in.
 	 */
-	private function dismissed_user( $user_id = 0 ) {
-		$user_id = $user_id ? $user_id : get_current_user_id();
+	private function dismissed_user() {
+		$user_id = get_current_user_id();
 		if ( ! $user_id ) {
 			return array();
 		}
