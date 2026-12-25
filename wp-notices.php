@@ -204,24 +204,20 @@ final class WP_Notice {
 	 */
 	public function dismiss_notice_ajax() {
 		if ( false === check_ajax_referer( 'tdp_dismiss_notice', 'nonce', false ) ) {
-			echo 0;
-			exit;
+			wp_die( '0' );
 		}
 
 		$posted_id = isset( $_POST['id'] ) ? sanitize_text_field( wp_unslash( $_POST['id'] ) ) : '';
 		if ( empty( $posted_id ) || 0 !== strpos( $posted_id, 'tdp-' ) ) {
-			echo 0;
-			exit;
+			wp_die( '0' );
 		}
 
 		$id = self::$instance->get_id( substr( $posted_id, strlen( 'tdp-' ) ) );
 		if ( ! current_user_can( self::$instance->get_dismiss_cap( $id ) ) ) {
-			echo 0;
-			exit;
+			wp_die( '0' );
 		}
 
-		echo self::$instance->dismiss_notice( $id ) ? 1 : 0;
-		exit;
+		wp_die( self::$instance->dismiss_notice( $id ) ? '1' : '0' );
 
 	}
 
